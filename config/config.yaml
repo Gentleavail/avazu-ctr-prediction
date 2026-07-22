@@ -1,0 +1,33 @@
+# 数据路径配置
+data:
+  raw_path: "data/raw/train.csv"  # Avazu数据集
+  processed_path: "data/processed/"
+  train_ratio: 0.8  # 训练集比例
+  sample_num: 100000  # 取前10万条训练，全量4000万条太大
+
+# 特征配置（Avazu数据集全是离散特征，去掉高基数稀疏特征device_id/device_ip）
+features:
+  dense_features: []  # 无连续特征
+  sparse_features: ["hour", "C1", "banner_pos", "site_id", "site_domain", "site_category", 
+                    "app_id", "app_domain", "app_category", 
+                    "device_model", "device_type", "device_conn_type", 
+                    "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C21"]  # 20个有效离散特征
+  embedding_dim: 8  # 离散特征embedding维度，小数据集用小维度
+  hash_bucket_size: 200000  # 哈希桶大小
+
+# 模型配置
+model:
+  name: "deepfm"  # 可选: lr, deepfm
+  hidden_units: [64, 32]  # 轻量DNN，防止过拟合
+  dropout: 0.3
+  use_bn: False  # 小数据集不用BN
+
+# 训练配置
+train:
+  batch_size: 1024
+  epochs: 8
+  learning_rate: 0.003
+  weight_decay: 1e-5  # 加L2正则
+  optimizer: "adam"
+  device: "cuda"  # 没有GPU就改成"cpu"
+  log_interval: 20  # 每多少个batch打印一次日志
