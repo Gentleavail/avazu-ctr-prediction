@@ -16,6 +16,10 @@ __pycache__/
 *.pyd
 .pytest_cache/
 
+# 临时脚本
+download_data.py
+generate_data.py
+
 # 系统文件
 .DS_Store
 Thumbs.db
