@@ -8,6 +8,9 @@ data/
 *.pth
 *.pt
 *.ckpt
+*.txt
+!requirements.txt
+!README.md
 
 # Python缓存
 __pycache__/

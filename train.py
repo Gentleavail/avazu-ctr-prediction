@@ -23,29 +23,28 @@ def main():
     
     # 2. 数据处理
     data_loader = CTRDataLoader(config)
-    train_path = config['data']['processed_path'] + "train.csv"
-    test_path = config['data']['processed_path'] + "test.csv"
+    # 删除旧的处理数据，重新处理
+    import shutil
+    if os.path.exists(config['data']['processed_path']):
+        shutil.rmtree(config['data']['processed_path'])
     
-    if os.path.exists(train_path) and os.path.exists(test_path):
-        # 先尝试读取处理好的数据
-        print("Loading processed data...")
-        train_df = pd.read_csv(train_path)
-        test_df = pd.read_csv(test_path)
-    else:
-        # 没有就重新处理
-        train_df, test_df = data_loader.run()
+    train_df, val_df, test_df = data_loader.run()
     
     # 3. 特征工程
     print("Building features...")
     feature_builder = FeatureBuilder(config)
     train_df = feature_builder.fit_transform(train_df)
+    val_df = feature_builder.transform(val_df)
     test_df = feature_builder.transform(test_df)
     feature_columns = feature_builder.get_feature_columns()
     
     # 4. 构建DataLoader
     train_dataset = CTRDataset(train_df, feature_columns['dense_features'], feature_columns['sparse_features'])
+    val_dataset = CTRDataset(val_df, feature_columns['dense_features'], feature_columns['sparse_features'])
     test_dataset = CTRDataset(test_df, feature_columns['dense_features'], feature_columns['sparse_features'])
+    
     train_loader = DataLoader(train_dataset, batch_size=config['train']['batch_size'], shuffle=True, num_workers=0)
+    val_loader = DataLoader(val_dataset, batch_size=config['train']['batch_size'], shuffle=False, num_workers=0)
     test_loader = DataLoader(test_dataset, batch_size=config['train']['batch_size'], shuffle=False, num_workers=0)
     
     # 5. 初始化模型
@@ -56,7 +55,8 @@ def main():
             dense_feature_num=len(feature_columns['dense_features']),
             sparse_feature_num=len(feature_columns['sparse_features']),
             sparse_feature_info=feature_columns['sparse_feature_info'],
-            embedding_dim=feature_columns['embedding_dim']
+            embedding_dim=feature_columns['embedding_dim'],
+            use_bias=config['model'].get('use_bias', True)
         )
     elif model_name == 'deepfm':
         model = DeepFM(
@@ -65,7 +65,8 @@ def main():
             embedding_dim=feature_columns['embedding_dim'],
             hidden_units=config['model']['hidden_units'],
             dropout=config['model']['dropout'],
-            use_bn=config['model']['use_bn']
+            use_bn=config['model']['use_bn'],
+            use_bias=config['model'].get('use_bias', True)
         )
     else:
         raise ValueError(f"Unknown model: {model_name}")
@@ -76,8 +77,11 @@ def main():
     optimizer = torch.optim.Adam(model.parameters(), lr=float(config['train']['learning_rate']), weight_decay=weight_decay)
     criterion = nn.BCELoss()
     
-    # 7. 训练循环
+    # 7. 训练循环 + 早停
     best_auc = 0
+    early_stop_patience = config['train'].get('early_stop_patience', 3)
+    no_improve_epochs = 0
+    
     for epoch in range(config['train']['epochs']):
         model.train()
         total_loss = 0
@@ -99,19 +103,29 @@ def main():
             
             # 打印日志
             if (i+1) % config['train']['log_interval'] == 0:
-                print(f"Epoch {epoch+1}/{config['train']['epochs']}, Step {i+1}, Loss: {total_loss/(i+1):.4f}")
+                print(f"Epoch {epoch+1}/{config['train']['epochs']}, Step {i+1}, Train Loss: {total_loss/(i+1):.4f}")
         
-        # 每个epoch结束后在测试集评估
-        test_auc, test_logloss = evaluate(model, test_loader, device)
-        print(f"Epoch {epoch+1} finished, Test AUC: {test_auc:.4f}, Test LogLoss: {test_logloss:.4f}")
+        # 每个epoch结束后在验证集评估
+        val_auc, val_logloss = evaluate(model, val_loader, device)
+        print(f"Epoch {epoch+1} finished, Val AUC: {val_auc:.4f}, Val LogLoss: {val_logloss:.4f}")
         
-        # 保存最好的模型
-        if test_auc > best_auc:
-            best_auc = test_auc
+        # 早停逻辑
+        if val_auc > best_auc:
+            best_auc = val_auc
+            no_improve_epochs = 0
             torch.save(model.state_dict(), f"best_{model_name}.pth")
-            print(f"Best model saved, AUC: {best_auc:.4f}")
+            print(f"Best model saved, Val AUC: {best_auc:.4f}")
+        else:
+            no_improve_epochs += 1
+            if no_improve_epochs >= early_stop_patience:
+                print(f"Early stop at epoch {epoch+1}, no improvement for {early_stop_patience} epochs")
+                break
     
-    print(f"Training finished! Best AUC: {best_auc:.4f}")
+    # 加载最好的模型，在测试集评估
+    model.load_state_dict(torch.load(f"best_{model_name}.pth"))
+    test_auc, test_logloss = evaluate(model, test_loader, device)
+    print(f"\nFinal Test AUC: {test_auc:.4f}, Test LogLoss: {test_logloss:.4f}")
+    print(f"Training finished! Best Val AUC: {best_auc:.4f}")
 
 
 if __name__ == "__main__":

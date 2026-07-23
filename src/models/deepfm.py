@@ -1,13 +1,18 @@
 import torch
 import torch.nn as nn
 
-
 class DeepFM(nn.Module):
-    def __init__(self, dense_feature_num, sparse_feature_info, embedding_dim, hidden_units, dropout=0.2, use_bn=True):
+    """DeepFM模型：FM一阶 + FM二阶 + DNN，共享embedding"""
+    def __init__(self, dense_feature_num, sparse_feature_info, embedding_dim, hidden_units, dropout=0.2, use_bn=True, use_bias=True):
         super(DeepFM, self).__init__()
         self.dense_feature_num = dense_feature_num
         self.sparse_feature_num = len(sparse_feature_info)
         self.embedding_dim = embedding_dim
+        self.use_bias = use_bias
+        
+        # 全局偏置项
+        if self.use_bias:
+            self.global_bias = nn.Parameter(torch.zeros(1))
         
         # ========== FM部分 ==========
         # 一阶部分：和LR一样
@@ -41,16 +46,21 @@ class DeepFM(nn.Module):
         batch_size = sparse_x.shape[0]
         device = sparse_x.device
         
+        # 全局偏置
+        if self.use_bias:
+            total_out = self.global_bias
+        else:
+            total_out = torch.zeros((batch_size, 1), device=device)
+        
         # ========== FM一阶计算 ==========
         first_order_sparse = torch.zeros((batch_size, 1), device=device)
         for i, embedding in enumerate(self.fm_first_order_sparse):
-            first_order_sparse += embedding(sparse_x[:, i])
+            first_order_sparse = first_order_sparse + embedding(sparse_x[:, i])
+        total_out = total_out + first_order_sparse
         
         if self.dense_feature_num > 0:
             first_order_dense = self.fm_first_order_dense(dense_x)
-            fm_first_order = first_order_dense + first_order_sparse
-        else:
-            fm_first_order = first_order_sparse
+            total_out = total_out + first_order_dense
         
         # ========== FM二阶计算 ==========
         # 拿到所有离散特征的embedding
@@ -65,6 +75,7 @@ class DeepFM(nn.Module):
         square_embed = sparse_embeds * sparse_embeds
         square_sum_embed = torch.sum(square_embed, dim=1)
         fm_second_order = 0.5 * torch.sum(sum_embed_square - square_sum_embed, dim=1, keepdim=True)
+        total_out = total_out + fm_second_order
         
         # ========== Deep部分计算 ==========
         # 连续特征和离散embedding拼接
@@ -75,7 +86,6 @@ class DeepFM(nn.Module):
             deep_input = sparse_flatten
         deep_out = self.deep_layers(deep_input)
         deep_out = self.deep_output(deep_out)
+        total_out = total_out + deep_out
         
-        # ========== 三部分加和 ==========
-        total_out = fm_first_order + fm_second_order + deep_out
         return self.sigmoid(total_out).squeeze(-1)
